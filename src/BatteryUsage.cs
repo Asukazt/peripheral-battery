@@ -45,6 +45,10 @@ internal static class BatteryUsage
     internal static readonly TimeSpan GapLimit = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan Retention = TimeSpan.FromDays(30);
 
+    // shortcut: the same model shares a timeline until a hardware identity is available across transports.
+    internal static string DeviceId(string id, string name, string kind)
+        => string.IsNullOrWhiteSpace(name) ? id : DeviceCatalog.Key(kind + ":" + name.Trim());
+
     internal static BatteryUsageSummary Compute(
         IReadOnlyList<BatterySample> source, DateTimeOffset now, TimeSpan range,
         int? currentPercent, TimeZoneInfo? zone = null)
@@ -224,10 +228,11 @@ internal sealed class BatteryUsageStore
         if (string.IsNullOrWhiteSpace(id) || percent is < 0 or > 100) return;
         lock (gate)
         {
-            if (!devices.TryGetValue(id, out var list))
+            var key = BatteryUsage.DeviceId(id, name, kind);
+            if (!devices.TryGetValue(key, out var list))
             {
                 list = [];
-                devices[id] = list;
+                devices[key] = list;
             }
             var last = list.LastOrDefault();
             if (last is not null && (now <= last.Time ||
@@ -287,22 +292,26 @@ internal sealed class BatteryUsageStore
                         var sample = JsonSerializer.Deserialize<BatterySample>(line);
                         if (sample is null || sample.Id.Length == 0 || sample.Percent is < 0 or > 100) continue;
                         if (sample.Time < cutoff) { dropped = true; continue; }
-                        if (!devices.TryGetValue(sample.Id, out var list))
+                        var key = BatteryUsage.DeviceId(sample.Id, sample.Name, sample.Kind);
+                        if (!devices.TryGetValue(key, out var list))
                         {
                             list = [];
-                            devices[sample.Id] = list;
+                            devices[key] = list;
                         }
-                        if (list.Count == 0 || sample.Time >= list[^1].Time) list.Add(sample);
+                        list.Add(sample);
                     }
                     catch (JsonException) { }
                 }
-                lastPrune = DateTimeOffset.Now;
-                if (dropped) Rewrite();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 log.Write("error", "usage", "load", ex.Message, ex);
+                dropped = false;
             }
+            foreach (var list in devices.Values)
+                list.Sort((a, b) => a.Time.CompareTo(b.Time));
+            lastPrune = DateTimeOffset.Now;
+            if (dropped) Rewrite();
         }
     }
 

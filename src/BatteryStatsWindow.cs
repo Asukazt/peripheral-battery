@@ -10,7 +10,7 @@ namespace PeriDock;
 
 internal sealed class BatteryStatsWindow : Window
 {
-    sealed record StatsDevice(string Id, string Name, string Kind, int? Percent, bool Current, bool Supported);
+    sealed record StatsDevice(string Id, string Name, string Kind, int? Percent, int? LastPercent, bool Offline, bool Supported);
 
     readonly Controller controller;
     readonly StackPanel deviceList, sessionList;
@@ -41,11 +41,11 @@ internal sealed class BatteryStatsWindow : Window
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(Brand());
+        var close = Command("x", "关闭", Hide, true);
         header.MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed) DragMove();
         };
-        var close = Command("x", "关闭", Hide, true);
         Grid.SetColumn(close, 1); header.Children.Add(close);
         grid.Children.Add(new Border { Child = header, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) });
 
@@ -160,21 +160,24 @@ internal sealed class BatteryStatsWindow : Window
     {
         if (controller.Exiting) return;
         var devices = CollectDevices();
-        var key = string.Join("|", devices.Select(d => d.Id + "~" + d.Name + "~" + (d.Current ? "1" : "0")));
+        var key = string.Join("|", devices.Select(d => d.Id + "~" + d.Name));
         if (key != deviceKey)
         {
             deviceKey = key;
             RebuildDevices(devices);
         }
         if (selectedId.Length == 0 || devices.All(d => d.Id != selectedId))
-            selectedId = devices.FirstOrDefault(d => d.Current)?.Id ?? devices.FirstOrDefault()?.Id ?? "";
+            selectedId = devices.FirstOrDefault()?.Id ?? "";
         for (var i = 0; i < devices.Count; i++)
         {
             var item = devices[i];
             if (!deviceRows.TryGetValue(item.Id, out var row)) continue;
-            row.Percent.Text = item.Percent.HasValue ? item.Percent + "%" : "--";
+            var percent = item.Percent ?? item.LastPercent;
+            row.Percent.Text = percent.HasValue ? percent + "%" : "--";
             row.Percent.Foreground = item.Percent.HasValue ? Ink : Muted;
-            row.Sub.Text = !item.Supported ? "暂未适配电量" : item.Current ? KindName(item.Kind) : "历史记录";
+            row.Sub.Text = item.Offline ? "离线" : KindName(item.Kind);
+            if (!item.Supported) row.Sub.Text += " · 暂未适配电量";
+            else if (!item.Percent.HasValue && item.LastPercent.HasValue) row.Sub.Text += " · 上次电量";
             row.Button.BorderBrush = item.Id == selectedId ? Green : Line;
             row.Button.Background = item.Id == selectedId ? Brush("#2E3D34") : Brush("#30353A");
         }
@@ -185,12 +188,12 @@ internal sealed class BatteryStatsWindow : Window
 
         var selected = devices.FirstOrDefault(d => d.Id == selectedId);
         var samples = selectedId.Length == 0 ? [] : controller.Usage.SamplesFor(selectedId);
-        var currentPercent = selected?.Percent ?? samples.LastOrDefault()?.Percent;
-        var summary = BatteryUsage.Compute(samples, DateTimeOffset.UtcNow, range, currentPercent);
+        var summary = BatteryUsage.Compute(samples, DateTimeOffset.UtcNow, range, selected?.Percent);
         deviceTitle.Text = selected?.Name ?? "电池使用统计";
         deviceSubtitle.Text = selected is null ? "未发现已适配外设" :
-            $"{KindName(selected.Kind)} · {(selected.Percent.HasValue ? "当前 " + selected.Percent + "%" : "当前电量未知")}" +
-            (selected.Current ? "" : " · 设备当前未连接");
+            KindName(selected.Kind) + (selected.Offline ? " · 离线" : "") +
+            (selected.Percent is { } currentBattery ? $" · 当前 {currentBattery}%" :
+                selected.LastPercent is { } lastBattery ? $" · 上次记录 {lastBattery}%" : " · 电量未知");
         chargeInfo.Text = $"充电 {summary.ChargeCount} 次 · 上次充电 {Ago(summary.LastChargeEnd)}" + Environment.NewLine +
             (summary.FullCycleTime is { } cycle
                 ? $"区间等效循环 {summary.EquivalentCycles:0.###} 次 · 每累计耗电 100% {BatteryUsage.Remaining(cycle)}"
@@ -206,7 +209,8 @@ internal sealed class BatteryStatsWindow : Window
         rateValue.Text = summary.SampleCount == 0 ? "暂无数据" : BatteryUsage.Rate(summary.DrainPerHour);
         rateSub.Text = summary.SampleCount == 0 ? "等待首次记录" : $"区间下降 {summary.PercentDropped:0.#}%";
         remainingValue.Text = summary.SampleCount == 0 ? "暂无数据" : BatteryUsage.Remaining(summary.EstimatedRemaining);
-        remainingSub.Text = summary.EstimatedRemaining.HasValue ? "按连续放电速度" : "需要至少 1 小时放电样本";
+        remainingSub.Text = summary.EstimatedRemaining.HasValue ? "按连续放电速度" :
+            selected?.Percent is null ? "等待当前电量" : "需要至少 1 小时放电样本";
 
         var nextChartKey = selectedId + "|" + range.Ticks + "|" + summary.SampleCount + "|" +
             (samples.LastOrDefault()?.Time.Ticks ?? 0);
@@ -222,13 +226,17 @@ internal sealed class BatteryStatsWindow : Window
     List<StatsDevice> CollectDevices()
     {
         var result = new List<StatsDevice>();
-        foreach (var state in controller.States)
-            result.Add(new StatsDevice(state.Id, state.Name, state.Kind, state.Percent, true, state.Supported));
-        foreach (var saved in controller.Usage.Devices())
+        var savedDevices = controller.Usage.Devices().ToDictionary(d => d.Id);
+        foreach (var group in controller.States.GroupBy(s => BatteryUsage.DeviceId(s.Id, s.Name, s.Kind)))
         {
-            if (result.Any(d => d.Id == saved.Id)) continue;
-            result.Add(new StatsDevice(saved.Id, saved.Name, saved.Kind, saved.Percent, false, true));
+            var state = group.OrderByDescending(s => s.LastReadSucceeded)
+                .ThenByDescending(s => s.Charging == true).ThenByDescending(s => s.LastSuccess).First();
+            savedDevices.Remove(group.Key, out var saved);
+            result.Add(new StatsDevice(group.Key, state.Name, state.Kind, state.LastReadSucceeded ? state.Percent : null,
+                saved?.Percent, group.All(s => s.Connected == false), saved is not null || group.Any(s => s.Supported)));
         }
+        foreach (var saved in savedDevices.Values)
+            result.Add(new StatsDevice(saved.Id, saved.Name, saved.Kind, null, saved.Percent, true, true));
         return result;
     }
 
@@ -246,10 +254,10 @@ internal sealed class BatteryStatsWindow : Window
             var name = Text(item.Name, 12, Ink, FontWeights.SemiBold);
             name.TextWrapping = TextWrapping.NoWrap;
             name.TextTrimming = TextTrimming.CharacterEllipsis; name.MaxHeight = 20;
-            var sub = Text(!item.Supported ? "暂未适配电量" : item.Current ? KindName(item.Kind) : "历史记录", 11, Muted);
+            var sub = Text("", 11, Muted);
             var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             labels.Children.Add(name); labels.Children.Add(sub);
-            var percent = Text(item.Percent.HasValue ? item.Percent + "%" : "--", 14, Ink, FontWeights.SemiBold);
+            var percent = Text("", 14, Ink, FontWeights.SemiBold);
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

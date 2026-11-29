@@ -127,6 +127,31 @@ internal static class UiChecks
         settings.Update();
         windows.Add(("PeriDock-settings", settings));
         var failures = new List<string>();
+        if (fixtureMouse is not null)
+        {
+            var alternate = new BatteryState("fixture-mouse-usb", fixtureMouse.Name, fixtureMouse.ShortName, fixtureMouse.Kind);
+            controller.States.Add(alternate);
+            controller.Usage.Record("fixture-mouse-old", fixtureMouse.Name, fixtureMouse.Kind, 90, false, DateTimeOffset.Now);
+            var stats = new BatteryStatsWindow(controller);
+            var root = (FrameworkElement)stats.Content;
+            root.Measure(new Size(stats.Width, stats.Height));
+            root.Arrange(new Rect(0, 0, stats.Width, stats.Height));
+            Button[] Rows() => Descendants(root).OfType<Button>().Where(b => Equals(b.ToolTip, fixtureMouse.Name)).ToArray();
+            var rows = Rows();
+            if (rows.Length != 1)
+                failures.Add($"stats: expected one row for {fixtureMouse.Name}, found {rows.Length}");
+            else
+            {
+                rows[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                controller.States.Remove(alternate);
+                var index = controller.States.IndexOf(fixtureMouse);
+                controller.States.RemoveAt(index);
+                stats.Update();
+                if (Rows().Length != 1 || !Descendants(root).OfType<TextBlock>().Any(t => t.Text.Contains("离线 · 上次记录")))
+                    failures.Add("stats: selected device must keep its timeline and show last recorded battery after disconnecting");
+                controller.States.Insert(index, fixtureMouse);
+            }
+        }
         controller.States[0].Apply(new Reading(40, true, null, null, "ROG HID", "已连接",
             Connection: "蓝牙", Connected: true), DateTimeOffset.Now);
         controller.States[1].Apply(new Reading(50, false, 1600, 1600, "Razer HID", "已连接",

@@ -441,13 +441,15 @@ Check("battery usage store persists per-device history and skips duplicate sampl
         store.Record("mouse", "Mouse", "mouse", 81, false, now.AddMinutes(1));
         store.Record("mouse", "Mouse", "mouse", 81, false, now.AddMinutes(2));
         store.Record("keyboard", "Keyboard", "keyboard", 60, false, now);
-        Equal(2, store.SamplesFor("mouse").Count);
         Equal(2, store.Devices().Count);
+        var mouse = store.Devices().Single(d => d.Name == "Mouse").Id;
+        var keyboard = store.Devices().Single(d => d.Name == "Keyboard").Id;
+        Equal(2, store.SamplesFor(mouse).Count);
         var reloaded = new BatteryUsageStore(root, log);
-        Equal(2, reloaded.SamplesFor("mouse").Count);
-        reloaded.Delete("mouse");
-        Equal(0, new BatteryUsageStore(root, log).SamplesFor("mouse").Count);
-        Equal(1, new BatteryUsageStore(root, log).SamplesFor("keyboard").Count);
+        Equal(2, reloaded.SamplesFor(mouse).Count);
+        reloaded.Delete(mouse);
+        Equal(0, new BatteryUsageStore(root, log).SamplesFor(mouse).Count);
+        Equal(1, new BatteryUsageStore(root, log).SamplesFor(keyboard).Count);
     }
     finally { Directory.Delete(root, true); }
 });
@@ -466,6 +468,40 @@ Check("battery usage never records unsupported or failed reads", () =>
         failed.Apply(new Reading(null, null, null, null, "HID", "未响应"), now);
         store.Record(failed, now);
         Equal(0, store.Devices().Count);
+    }
+    finally { Directory.Delete(root, true); }
+});
+Check("battery usage combines old and new connection IDs into one timeline with device-scoped clearing", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "PeriDock-usage-test-" + Guid.NewGuid().ToString("N"));
+    var file = Path.Combine(root, "data", "battery-history.jsonl");
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    try
+    {
+        const string mouse = "Razer Viper V3 Pro";
+        var now = DateTimeOffset.UtcNow.AddMinutes(-20);
+        File.WriteAllLines(file, new[]
+        {
+            new BatterySample { Id = "usb", Name = mouse, Kind = "mouse", Percent = 55, Charging = true, Time = now.AddMinutes(5) },
+            new BatterySample { Id = "usb", Name = mouse, Kind = "mouse", Percent = 100, Charging = true, Time = now.AddMinutes(10) },
+            new BatterySample { Id = "old-2.4g", Name = mouse, Kind = "mouse", Percent = 54, Charging = false, Time = now },
+            new BatterySample { Id = "other", Name = "Razer Viper V3 HyperSpeed", Kind = "mouse", Percent = 80, Time = now }
+        }.Select(s => JsonSerializer.Serialize(s)));
+
+        var log = new Diagnostics(root);
+        var store = new BatteryUsageStore(root, log);
+        store.Record("new-2.4g", mouse, "mouse", 100, false, now.AddMinutes(15));
+        store.Record("new-2.4g", mouse, "mouse", 99, false, now.AddMinutes(20));
+        Equal(2, store.Devices().Count);
+        var device = store.Devices().Single(d => d.Name == mouse);
+        var reloaded = new BatteryUsageStore(root, log);
+        var samples = reloaded.SamplesFor(device.Id);
+        Equal("54,55,100,100,99", string.Join(",", samples.Select(s => s.Percent)));
+        var summary = BatteryUsage.Compute(samples, now.AddMinutes(20), TimeSpan.FromHours(24), 99);
+        Equal(1, summary.ChargeCount);
+        Equal<DateTimeOffset?>(now.AddMinutes(15), summary.LastChargeEnd);
+        reloaded.Delete(device.Id);
+        Equal("Razer Viper V3 HyperSpeed", new BatteryUsageStore(root, log).Devices().Single().Name);
     }
     finally { Directory.Delete(root, true); }
 });

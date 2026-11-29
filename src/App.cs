@@ -11,7 +11,7 @@ namespace PeriDock;
 internal static class Program
 {
     internal const string AppName = "Peripheral Battery";
-    internal const string Version = "0.3.1";
+    internal const string Version = "0.3.2";
     [STAThread]
     static int Main(string[] args)
     {
@@ -477,6 +477,7 @@ internal sealed class Controller
             foreach (var state in States.Where(s => s.ProductImagePath is null))
                 _ = LoadProductImage(state);
             using var slots = new SemaphoreSlim(3);
+            var readStarted = DateTimeOffset.UtcNow;
             var jobs = States.Where(s => force || !nextRead.TryGetValue(s.Id, out var due) || due <= DateTimeOffset.UtcNow)
                 .Select(async state =>
                 {
@@ -491,7 +492,6 @@ internal sealed class Controller
                                 "已识别型号；电量协议尚未适配", ChargingNote: "未向未知型号发送查询");
                         var now = DateTimeOffset.UtcNow;
                         state.Apply(reading, now);
-                        usage.Record(state, now);
                         var missed = !state.LastReadSucceeded;
                         misses[state.Id] = missed ? misses.GetValueOrDefault(state.Id) + 1 : 0;
                         if (missed && misses[state.Id] >= 3) nextRead[state.Id] = DateTimeOffset.UtcNow.AddSeconds(120);
@@ -514,6 +514,12 @@ internal sealed class Controller
                 }).ToArray();
             await Task.WhenAll(jobs);
             if (Exiting) return;
+            foreach (var group in States.Where(s => s.LastReadSucceeded && s.LastSuccess >= readStarted)
+                         .GroupBy(s => BatteryUsage.DeviceId(s.Id, s.Name, s.Kind)))
+            {
+                var sample = group.OrderByDescending(s => s.Charging == true).ThenByDescending(s => s.LastSuccess).First();
+                usage.Record(sample, sample.LastSuccess!.Value);
+            }
             message = States.Count == 0 ? "未发现已适配外设" : errors.Count > 0 ? "读取异常 · 已记录日志" :
                 States.Any(s => !s.LastReadSucceeded) ? "部分设备未响应" :
                 States.Any(s => s.Cached) ? "部分电量为系统缓存" : "暂无错误";
