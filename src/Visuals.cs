@@ -6,9 +6,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shell;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Xml.Linq;
-using Color = System.Windows.Media.Color;
 using Point = System.Windows.Point;
 using Size = System.Windows.Size;
 
@@ -16,15 +16,16 @@ namespace PeriDock;
 
 internal static class Visuals
 {
-    internal static readonly Brush Ink = Brush("#F2F3F5");
-    internal static readonly Brush Muted = Brush("#A5ABB3");
-    internal static readonly Brush Green = Brush("#2DB578");
-    internal static readonly Brush Amber = Brush("#F2A632");
-    internal static readonly Brush Line = Brush("#3B4046");
-    internal static readonly Brush Surface = Brush("#262A2E");
-    internal static readonly Brush Header = Brush("#24282C");
+    internal const double TitleBarHeight = 50;
+    internal static readonly Brush Ink = UiTheme.Text;
+    internal static readonly Brush Muted = UiTheme.Text2;
+    internal static readonly Brush Green = UiTheme.OkFill;
+    internal static readonly Brush Amber = UiTheme.WarnFill;
+    internal static readonly Brush Line = UiTheme.Line;
+    internal static readonly Brush Surface = UiTheme.Surface;
+    internal static readonly Brush Header = UiTheme.Surface2;
     static readonly Dictionary<string, (long Stamp, ImageSource Source)> ProductSources = [];
-    internal static Brush Brush(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+    static readonly ResourceDictionary Controls = new() { Source = new Uri("/PeriDock;component/UiControls.xaml", UriKind.Relative) };
 
     internal static DrawingImage IconSource(string name, Brush brush)
     {
@@ -47,7 +48,6 @@ internal static class Visuals
             };
             if (geometry is not null) group.Children.Add(new GeometryDrawing(null, pen, geometry));
         }
-        group.Freeze();
         return new DrawingImage(group);
     }
 
@@ -60,15 +60,29 @@ internal static class Visuals
         window.AllowsTransparency = true;
         window.Background = Brushes.Transparent;
         window.Foreground = Ink;
-        window.FontFamily = new FontFamily("Microsoft YaHei UI");
+        window.FontFamily = UiTheme.Font;
+        window.FontSize = UiTheme.Body;
         window.UseLayoutRounding = true;
+        window.Resources.MergedDictionaries.Add(UiTheme.Brushes);
+        window.Resources.MergedDictionaries.Add(Controls);
         var frame = new Border
         {
-            Background = Surface, BorderBrush = Brush("#50565E"),
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8)
+            Background = UiTheme.Window, BorderBrush = UiTheme.LineStrong,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(UiTheme.CardRadius)
         };
         window.Content = frame;
         return frame;
+    }
+
+    internal static void EnableTitleBar(Window window, UIElement buttons)
+    {
+        double resizeBorder = window.ResizeMode == ResizeMode.NoResize ? 0 : 5;
+        WindowChrome.SetWindowChrome(window, new WindowChrome
+        {
+            CaptionHeight = TitleBarHeight - resizeBorder, CornerRadius = new CornerRadius(UiTheme.CardRadius),
+            GlassFrameThickness = new Thickness(0), ResizeBorderThickness = new Thickness(resizeBorder)
+        });
+        WindowChrome.SetIsHitTestVisibleInChrome(buttons, true);
     }
 
     internal static Image Product(BatteryState state, double width, double height)
@@ -106,7 +120,7 @@ internal static class Visuals
             source ??= state.GenericImage ? IconSource(state.Kind switch
             {
                 "mouse" => "mouse", "keyboard" => "keyboard", "headset" => "headphones", _ => "battery-full"
-            }, Muted) : DefaultProduct(state.Kind);
+            }, UiTheme.ThumbIcon) : DefaultProduct(state.Kind);
             ProductSources[key] = (stamp, source);
         }
         image.Source = ProductSources[key].Source;
@@ -132,7 +146,7 @@ internal static class Visuals
         return IconSource(kind switch
         {
             "mouse" => "mouse", "keyboard" => "keyboard", "headset" => "headphones", _ => "battery-full"
-        }, Muted);
+        }, UiTheme.ThumbIcon);
     }
 
     internal static Button ProductChoice(BatteryState state, Image image, Action choose)
@@ -153,10 +167,10 @@ internal static class Visuals
         brand.Children.Add(new Image
         {
             Source = new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "assets", "peridock.png"))),
-            Width = 28, Height = 30
+            Width = 20, Height = 20
         });
-        var text = Text(Program.AppName, 21, Ink, FontWeights.SemiBold);
-        text.Margin = new Thickness(10, 0, 0, 0);
+        var text = Text(Program.AppName, UiTheme.Title, Ink, FontWeights.SemiBold);
+        text.Margin = new Thickness(UiTheme.S2, 0, 0, 0);
         brand.Children.Add(text);
         return brand;
     }
@@ -190,13 +204,14 @@ internal static class Visuals
     internal static readonly ControlTemplate ButtonTemplate = (ControlTemplate)System.Windows.Markup.XamlReader.Parse("""
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
-          <Border x:Name="frame" Background="{TemplateBinding Background}" CornerRadius="4"
-                  BorderBrush="Transparent" BorderThickness="1">
-            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <Border x:Name="frame" Background="{TemplateBinding Background}" CornerRadius="7"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="Center" RecognizesAccessKey="True"/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="frame" Property="Background" Value="#383E44"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="#2DB578"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="frame" Property="Background" Value="{DynamicResource UiSurface2}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource UiOkLabel}"/><Setter TargetName="frame" Property="BorderThickness" Value="1"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -209,24 +224,45 @@ internal static class Visuals
             VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
         };
 
-    internal static Button Command(string icon, string title, Action action, bool iconOnly = false)
+    internal static Button Command(string icon, string title, Action action, bool iconOnly = false, bool primary = false)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal };
-        content.Children.Add(Icon(icon, iconOnly ? 22 : 24, Muted));
+        content.Children.Add(Icon(icon, 14, iconOnly ? Muted : UiTheme.ActionIcon));
         if (!iconOnly)
         {
-            var label = Text(title, 14); label.Margin = new Thickness(9, 0, 0, 0);
+            var label = Text(title, 12, primary ? UiTheme.ActionStrong : UiTheme.Action,
+                primary ? FontWeights.Medium : FontWeights.Normal);
+            label.Margin = new Thickness(6, 0, 0, 0);
             content.Children.Add(label);
         }
         var button = new Button
         {
             Content = content, ToolTip = title, Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0), Padding = new Thickness(10, 8, 10, 8),
-            Cursor = System.Windows.Input.Cursors.Hand, MinWidth = 40, MinHeight = 40,
+            BorderThickness = new Thickness(0), Padding = new Thickness(10, 0, 10, 0),
+            Cursor = System.Windows.Input.Cursors.Hand, MinWidth = 30, Height = 30,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
             Template = ButtonTemplate, FocusVisualStyle = null
         };
         System.Windows.Automation.AutomationProperties.SetName(button, title);
         button.Click += (_, _) => action();
         return button;
     }
+
+    internal static Border Card(UIElement content, Thickness padding) => new()
+    {
+        Child = content, Background = Surface, BorderBrush = Line, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(UiTheme.CardRadius), Padding = padding, Effect = UiTheme.CardShadow
+    };
+
+    internal static TextBlock Numeric(string text, double size, Brush? brush = null, FontWeight? weight = null)
+    {
+        var label = Text(text, size, brush, weight);
+        label.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+        return label;
+    }
+
+    internal static string DeviceKind(string kind) => kind switch
+    {
+        "keyboard" => "键盘", "mouse" => "鼠标", "headset" => "耳机", _ => "设备"
+    };
 }

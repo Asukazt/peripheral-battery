@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -12,10 +15,161 @@ using PeriDock;
 
 internal static class UiChecks
 {
+    static int CheckTheme(string folder, string mode)
+    {
+        Directory.CreateDirectory(folder);
+        UiTheme.Initialize(folder);
+        if (UiTheme.Mode != mode) throw new InvalidOperationException($"Cold start loaded '{UiTheme.Mode}', expected '{mode}'.");
+        var controller = new Controller(folder, new Diagnostics(folder));
+        void Add(string id, string name, string kind, int? percent, bool? charging, string connection)
+        {
+            var state = new BatteryState(id, name, name, kind);
+            state.Apply(new Reading(percent, charging, kind == "mouse" ? 1600 : null, kind == "mouse" ? 1600 : null,
+                "UI fixture", "已连接", Connection: connection, Connected: true), DateTimeOffset.Now);
+            controller.States.Add(state);
+        }
+        Add("theme-keyboard", "ROG AZOTH X", "keyboard", 34, null, "蓝牙");
+        Add("theme-mouse", "Razer Viper V3 Pro", "mouse", 86, false, "2.4G");
+        Add("theme-headset", "Razer BlackShark V3 Pro", "headset", 17, true, "USB");
+        Add("theme-other", "备用设备", "other", null, null, "待确认");
+        controller.DpiTarget = new DeviceTarget("theme-mouse", "Razer Viper V3 Pro", "mouse", true, Reader: "RazerFeature");
+        var now = DateTimeOffset.Now;
+        for (var i = 0; i < 97; i++)
+            controller.Usage.Record("theme-keyboard", "ROG AZOTH X", "keyboard",
+                92 - i * 3 / 4 + (i >= 49 ? 14 : i >= 42 ? (i - 42) * 2 : 0),
+                i is >= 42 and <= 49, now.AddMinutes((i - 97) * 5));
+
+        var details = new DetailWindow(controller);
+        details.Update(controller.States, false, "暂无错误");
+        Capture("devices", details, 640, 558);
+        var detailRoot = (FrameworkElement)details.Content;
+        var gauges = Descendants(detailRoot).OfType<TextBlock>().ToArray();
+        foreach (var (value, color) in new[] { ("34%", UiTheme.WarnText), ("86%", UiTheme.Text), ("17%", UiTheme.DangerText), ("--", UiTheme.Text2) })
+            Require(gauges.Any(t => AutomationProperties.GetName(t) == value && t.Foreground is SolidColorBrush brush && brush.Color == color.Color), $"Wrong battery color for {value}.");
+        Require(gauges.Any(t => t.Text == "充电未知" && t.Foreground is SolidColorBrush brush && brush.Color == UiTheme.Text2.Color), "Charging state took the battery color.");
+
+        var stats = new BatteryStatsWindow(controller);
+        Capture("stats", stats, 960, 836);
+        Capture("stats-narrow", stats, 640, 836);
+        var statsRoot = (FrameworkElement)stats.Content;
+        Click(statsRoot, "7 天"); Click(statsRoot, "30 天"); Click(statsRoot, "24 小时");
+        var other = Descendants(statsRoot).OfType<Button>().Single(b => Equals(b.ToolTip, "备用设备"));
+        other.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Capture("stats-empty", stats, 640, 660);
+
+        var settings = new SettingsWindow(controller);
+        Capture("settings", settings, 640, 900);
+        var settingsRoot = (FrameworkElement)settings.Content;
+        var combo = Descendants(settingsRoot).OfType<ComboBox>().First();
+        combo.IsDropDownOpen = true;
+        Pump();
+        Require(combo.Template.FindName("PART_Popup", combo) is System.Windows.Controls.Primitives.Popup { IsOpen: true },
+            "The dropdown did not open.");
+        combo.IsDropDownOpen = false;
+        var before = UiTheme.Window.Color;
+        Click(settingsRoot, mode == "dark" ? "浅色" : "深色");
+        Require(before != UiTheme.Window.Color && ((SolidColorBrush)((Border)detailRoot).Background).Color == UiTheme.Window.Color,
+            "Live theme did not update the already constructed windows.");
+        Click(settingsRoot, "跟随系统");
+        Require(UiTheme.Mode == "system", "System mode did not select.");
+        var systemBackground = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Background);
+        Require((UiTheme.Window.Color.R < 128) == (systemBackground.R < 128), "The selected theme did not match Windows.");
+        Click(settingsRoot, mode == "dark" ? "深色" : "浅色");
+        Require(File.ReadAllText(Path.Combine(folder, "data", "ui-theme")) == mode, "Theme was not persisted.");
+
+        if (mode == "light")
+        {
+            foreach (var (fg, bg, min) in new[]
+            {
+                (UiTheme.Text, UiTheme.Surface, 4.5), (UiTheme.Text2, UiTheme.Surface, 4.5),
+                (UiTheme.Text2, UiTheme.List, 4.5), (UiTheme.Text2, UiTheme.MuteTint, 4.5),
+                (UiTheme.OkLabel, UiTheme.OkTint, 4.5), (UiTheme.WarnText, UiTheme.WarnTint, 4.5),
+                (UiTheme.DangerText, UiTheme.DangerTint, 4.5), (UiTheme.Action, UiTheme.Bar, 4.5),
+                (UiTheme.CheckMark, UiTheme.CheckFill, 3), (UiTheme.ActionIcon, UiTheme.Surface, 3),
+                (UiTheme.ControlLine, UiTheme.Surface, 3)
+            })
+            {
+                var contrast = (Math.Max(Luminance(fg.Color), Luminance(bg.Color)) + .05) /
+                    (Math.Min(Luminance(fg.Color), Luminance(bg.Color)) + .05);
+                Require(contrast >= min, $"Contrast {fg.Color} / {bg.Color}: {contrast:0.00}; required {min:0.0}.");
+                Console.WriteLine($"Contrast {fg.Color} / {bg.Color}: {contrast:0.00}:1");
+            }
+            foreach (var stop in UiTheme.LightThumb.GradientStops)
+            {
+                var contrast = (Luminance(stop.Color) + .05) / (Luminance(UiTheme.ThumbIcon.Color) + .05);
+                Require(contrast >= 3, $"Thumbnail icon contrast {contrast:0.00} is below 3:1.");
+            }
+        }
+        settings.Hide(); stats.Hide(); details.Hide();
+        Console.WriteLine($"{mode}: cold start, pages, theme persistence, 640-DIP layout and controls passed.");
+        return 0;
+
+        void Capture(string name, Window window, double width, double height)
+        {
+            window.Width = width; window.Height = height;
+            window.ShowInTaskbar = false; window.ShowActivated = false;
+            if (!window.IsVisible)
+            {
+                var firstFrame = false;
+                window.ContentRendered += (_, _) =>
+                {
+                    firstFrame = true;
+                    Require(((SolidColorBrush)((Border)window.Content).Background).Color == UiTheme.Window.Color,
+                        $"{name}: wrong theme on the first rendered frame.");
+                };
+                window.Show();
+                Pump();
+                Require(firstFrame, $"{name}: no first rendered frame.");
+            }
+            Pump();
+            var root = (FrameworkElement)window.Content;
+            Require(Math.Abs(window.ActualWidth - width) < 1, $"{name}: expected width {width}, got {window.ActualWidth}.");
+            Require(Descendants(root).OfType<ScrollViewer>().All(s => s.ScrollableWidth < 1), $"{name}: horizontal overflow.");
+            foreach (var bar in Descendants(root).OfType<System.Windows.Controls.Primitives.ScrollBar>()
+                .Where(b => b.IsVisible && b.Orientation == Orientation.Vertical))
+                Require(bar.ActualWidth <= 8.5,
+                    $"{name}: scrollbar {bar.Name} is {bar.ActualWidth} DIP (Width: {bar.Width}, MaxWidth: {bar.MaxWidth}).");
+            Require(((SolidColorBrush)((Border)root).Background).Color == UiTheme.Window.Color, $"{name}: wrong initial theme.");
+            var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var file = File.Create(Path.Combine(folder, $"{mode}-{name}.png"));
+            encoder.Save(file);
+        }
+
+        static void Click(FrameworkElement root, string text)
+        {
+            Descendants(root).OfType<Button>()
+                .Single(b => b.Content is TextBlock label && label.Text == text)
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+        }
+
+        static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        static void Require(bool success, string message)
+        {
+            if (!success) throw new InvalidOperationException(message);
+        }
+        static double Luminance(Color color)
+        {
+            static double Linear(byte value)
+            {
+                var s = value / 255d;
+                return s <= .04045 ? s / 12.92 : Math.Pow((s + .055) / 1.055, 2.4);
+            }
+            return .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
         var repoRoot = Directory.GetCurrentDirectory();
+        if (args is ["--themes", var folder, var mode])
+            return CheckTheme(folder, mode);
+        if (args is ["--detail-caption"])
+            return CheckWindowCaptions();
         if (args.Length >= 2 && args[0] == "--images")
         {
             var images = new OfficialProductImages(repoRoot, new Diagnostics(repoRoot));
@@ -106,26 +260,6 @@ internal static class UiChecks
                     seedStart.AddMinutes(sample * 5));
             }
         }
-        var windows = new List<(string Name, Window Window)>();
-        void AddWindows(string suffix)
-        {
-            var details = new DetailWindow(controller);
-            details.Update(controller.States, false, "暂无错误");
-            windows.Add(("PeriDock-details" + suffix, details));
-            var popover = new Popover(controller);
-            popover.Update(controller.States, false);
-            windows.Add(("PeriDock-popover" + suffix, popover));
-            var dock = new DockWindow(controller);
-            dock.Update(controller.States);
-            windows.Add(("PeriDock-dock" + suffix, dock));
-            var stats = new BatteryStatsWindow(controller);
-            stats.Update();
-            windows.Add(("PeriDock-stats" + suffix, stats));
-        }
-        AddWindows("");
-        var settings = new SettingsWindow(controller);
-        settings.Update();
-        windows.Add(("PeriDock-settings", settings));
         var failures = new List<string>();
         if (fixtureMouse is not null)
         {
@@ -152,6 +286,26 @@ internal static class UiChecks
                 controller.States.Insert(index, fixtureMouse);
             }
         }
+        var windows = new List<(string Name, Window Window)>();
+        void AddWindows(string suffix)
+        {
+            var details = new DetailWindow(controller);
+            details.Update(controller.States, false, "暂无错误");
+            windows.Add(("PeriDock-details" + suffix, details));
+            var popover = new Popover(controller);
+            popover.Update(controller.States, false);
+            windows.Add(("PeriDock-popover" + suffix, popover));
+            var dock = new DockWindow(controller);
+            dock.Update(controller.States);
+            windows.Add(("PeriDock-dock" + suffix, dock));
+            var stats = new BatteryStatsWindow(controller);
+            stats.Update();
+            windows.Add(("PeriDock-stats" + suffix, stats));
+        }
+        AddWindows("");
+        var settings = new SettingsWindow(controller);
+        settings.Update();
+        windows.Add(("PeriDock-settings", settings));
         controller.States[0].Apply(new Reading(40, true, null, null, "ROG HID", "已连接",
             Connection: "蓝牙", Connected: true), DateTimeOffset.Now);
         controller.States[1].Apply(new Reading(50, false, 1600, 1600, "Razer HID", "已连接",
@@ -185,6 +339,19 @@ internal static class UiChecks
             {
                 if (text.Visibility != Visibility.Visible || string.IsNullOrEmpty(text.Text)) continue;
                 var bounds = text.TransformToAncestor(root).TransformBounds(new Rect(text.RenderSize));
+                var viewport = new Rect(0, 0, window.Width, window.Height);
+                for (var parent = VisualTreeHelper.GetParent(text); parent is not null && parent != root; parent = VisualTreeHelper.GetParent(parent))
+                {
+                    if (parent is not ScrollContentPresenter presenter) continue;
+                    var clip = presenter.TransformToAncestor(root).TransformBounds(new Rect(presenter.RenderSize));
+                    viewport.Intersect(new Rect(0, clip.Top, window.Width, clip.Height));
+                }
+                if (viewport.IsEmpty) continue;
+                if (viewport.Height < window.Height)
+                {
+                    if (bounds.Bottom <= viewport.Top || bounds.Top >= viewport.Bottom) continue;
+                    bounds.Intersect(new Rect(bounds.Left, viewport.Top, bounds.Width, viewport.Height));
+                }
                 if (bounds.Left < -0.5 || bounds.Top < -0.5 ||
                     bounds.Right > window.Width + 0.5 || bounds.Bottom > window.Height + 0.5)
                     failures.Add($"{name}: text outside window: {text.Text}; {bounds}");
@@ -238,6 +405,65 @@ internal static class UiChecks
         Directory.Delete(checkRoot, true);
         return failures.Count == 0 ? 0 : 1;
     }
+
+    static int CheckWindowCaptions()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "PeriDock-ui-" + Guid.NewGuid().ToString("N"));
+        var controller = new Controller(root, new Diagnostics(root));
+        var failures = 0;
+        foreach (var window in new Window[]
+        {
+            new DetailWindow(controller), new BatteryStatsWindow(controller), new SettingsWindow(controller), new Popover(controller)
+        })
+        {
+            failures += CheckWindowCaption(window);
+        }
+        return failures == 0 ? 0 : 1;
+    }
+
+    static int CheckWindowCaption(Window window)
+    {
+        window.ShowActivated = false;
+        window.ShowInTaskbar = false;
+        window.Show();
+        window.UpdateLayout();
+        var handle = new WindowInteropHelper(window).Handle;
+        var failures = 0;
+
+        void Check(string label, Point screen, int expected)
+        {
+            const uint wmNcHitTest = 0x84;
+            var position = ((int)Math.Round(screen.Y) << 16) | ((int)Math.Round(screen.X) & 0xffff);
+            var actual = SendMessage(handle, wmNcHitTest, 0, position);
+            if (actual != expected) failures++;
+            Console.WriteLine($"{(actual == expected ? "PASS" : "FAIL")} {window.GetType().Name}: {label}: expected {expected}, got {actual}");
+        }
+
+        const int client = 1, caption = 2, resizeLeft = 10;
+        Check("blank title area drags", window.PointToScreen(new Point(400, 32)), caption);
+        Check("content is still clickable", window.PointToScreen(new Point(400, 80)), client);
+        if (window is Popover)
+            Check("left edge stays fixed", window.PointToScreen(new Point(2, 100)), client);
+        else
+            Check("left edge still resizes", window.PointToScreen(new Point(2, 100)), resizeLeft);
+        var buttonNames = window switch
+        {
+            DetailWindow => new[] { "最小化", "最大化", "关闭" },
+            Popover => new[] { "刷新" },
+            _ => new[] { "关闭" }
+        };
+        foreach (var name in buttonNames)
+        {
+            var button = Descendants(window).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+            Check($"{name} button is still clickable",
+                button.PointToScreen(new Point(button.ActualWidth / 2, button.ActualHeight / 2)), client);
+        }
+        window.Hide();
+        return failures;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
 
     static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {

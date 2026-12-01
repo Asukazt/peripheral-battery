@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
+using Rectangle = System.Windows.Shapes.Rectangle;
 using static PeriDock.Visuals;
 using Point = System.Windows.Point;
 
@@ -19,7 +21,8 @@ internal sealed class BatteryStatsWindow : Window
     readonly TextBlock rateValue, rateSub, remainingValue, remainingSub;
     readonly Button range24, range7, range30, clear;
     readonly UsageChart chart;
-    readonly Dictionary<string, (Button Button, TextBlock Percent, TextBlock Sub)> deviceRows = [];
+    readonly Dictionary<string, (Button Button, TextBlock Percent, TextBlock Sub, TextBlock Name, Border Marker)> deviceRows = [];
+    readonly Rectangle todayOutline, sessionOutline, rateOutline, remainingOutline;
     string deviceKey = "", chartKey = "", selectedId = "";
     TimeSpan range = TimeSpan.FromHours(24);
 
@@ -27,14 +30,14 @@ internal sealed class BatteryStatsWindow : Window
     {
         this.controller = controller;
         Title = Program.AppName + " · 电池使用统计";
-        Width = 900; Height = 660; MinWidth = 820; MinHeight = 600;
+        Width = 960; Height = 740; MinWidth = 640; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.CanResizeWithGrip;
         Icon = new System.Windows.Media.Imaging.BitmapImage(
             new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "peridock.png")));
         var frame = WindowFrame(this);
         var grid = new Grid(); frame.Child = grid;
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(64) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var header = new Grid { Margin = new Thickness(20, 0, 10, 0) };
@@ -42,114 +45,105 @@ internal sealed class BatteryStatsWindow : Window
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(Brand());
         var close = Command("x", "关闭", Hide, true);
-        header.MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed) DragMove();
-        };
+        EnableTitleBar(this, close);
         Grid.SetColumn(close, 1); header.Children.Add(close);
         grid.Children.Add(new Border { Child = header, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) });
 
-        var body = new Grid { Margin = new Thickness(20, 14, 20, 16) };
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(218) });
+        var body = new Grid { Background = UiTheme.List };
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Grid.SetRow(body, 1); grid.Children.Add(body);
 
         var left = new Border
         {
-            Background = Brush("#24282C"), BorderBrush = Line, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6), Padding = new Thickness(10)
+            Background = UiTheme.List, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(UiTheme.S3, UiTheme.S4, UiTheme.S3, UiTheme.S4)
         };
-        left.Child = new StackPanel
+        var sidebar = new DockPanel();
+        var sidebarTitle = Text("设备", UiTheme.Body, Muted, FontWeights.SemiBold);
+        DockPanel.SetDock(sidebarTitle, Dock.Top); sidebar.Children.Add(sidebarTitle);
+        sidebar.Children.Add(new ScrollViewer
         {
-            Children =
-            {
-                Text("设备", 13, Muted, FontWeights.SemiBold),
-                new ScrollViewer
-                {
-                    Content = deviceList = new StackPanel { Margin = new Thickness(0, 10, 0, 0) },
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                    Margin = new Thickness(0, 2, 0, 0)
-                }
-            }
-        };
+            Content = deviceList = new StackPanel { Margin = new Thickness(0, 10, 0, 0) },
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        });
+        left.Child = sidebar;
         body.Children.Add(left);
 
-        var right = new Grid { Margin = new Thickness(18, 0, 0, 0) };
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(42) });
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(88) });
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(112) });
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
-        Grid.SetColumn(right, 1); body.Children.Add(right);
+        var right = new StackPanel { Margin = new Thickness(UiTheme.S5) };
+        var rightScroll = new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        Grid.SetColumn(rightScroll, 1); body.Children.Add(rightScroll);
 
         var title = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        deviceTitle = Text("电池使用统计", 18, Ink, FontWeights.SemiBold);
-        deviceSubtitle = Text("正在读取设备记录…", 12, Muted);
+        deviceTitle = Text("电池使用统计", 20, Ink, FontWeight.FromOpenTypeWeight(650));
+        deviceSubtitle = Text("正在读取设备记录…", UiTheme.Meta, Muted);
+        deviceSubtitle.Margin = new Thickness(0, UiTheme.S1, 0, 0);
         title.Children.Add(deviceTitle); title.Children.Add(deviceSubtitle);
         right.Children.Add(title);
 
-        var rangeRow = new DockPanel { LastChildFill = false, VerticalAlignment = VerticalAlignment.Center };
         var ranges = new StackPanel { Orientation = Orientation.Horizontal };
         range24 = RangeButton("24 小时", TimeSpan.FromHours(24));
         range7 = RangeButton("7 天", TimeSpan.FromDays(7));
         range30 = RangeButton("30 天", TimeSpan.FromDays(30));
         ranges.Children.Add(range24); ranges.Children.Add(range7); ranges.Children.Add(range30);
-        DockPanel.SetDock(ranges, Dock.Left); rangeRow.Children.Add(ranges);
-        chargeInfo = Text("", 12, Muted);
+        right.Children.Add(new Border
+        {
+            Child = ranges, Background = UiTheme.Surface2, CornerRadius = new CornerRadius(UiTheme.ControlRadius),
+            Padding = new Thickness(2), Margin = new Thickness(0, UiTheme.S3, 0, UiTheme.S2),
+            HorizontalAlignment = HorizontalAlignment.Left, Height = 30
+        });
+        chargeInfo = Text("", UiTheme.Meta, Muted);
         chargeInfo.ToolTip = "等效循环按区间内电量下降累计，充电不清零；采样中断时按前后读数与间隔估算。";
         chargeInfo.VerticalAlignment = VerticalAlignment.Center;
-        chargeInfo.Margin = new Thickness(14, 0, 0, 0);
-        DockPanel.SetDock(chargeInfo, Dock.Left); rangeRow.Children.Add(chargeInfo);
-        Grid.SetRow(rangeRow, 1); right.Children.Add(rangeRow);
+        chargeInfo.Margin = new Thickness(0, 0, 0, UiTheme.S3);
+        right.Children.Add(chargeInfo);
 
-        var metrics = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 10) };
+        var metrics = new UniformGrid { Columns = 4, Margin = new Thickness(-4, 0, -4, UiTheme.S1) };
         var todayMetric = Metric("今日放电");
-        todayValue = todayMetric.Value; todaySub = todayMetric.Sub;
+        todayValue = todayMetric.Value; todaySub = todayMetric.Sub; todayOutline = todayMetric.Outline;
         var sessionMetric = Metric("本次放电");
-        sessionValue = sessionMetric.Value; sessionSub = sessionMetric.Sub;
+        sessionValue = sessionMetric.Value; sessionSub = sessionMetric.Sub; sessionOutline = sessionMetric.Outline;
         var rateMetric = Metric("平均耗电");
-        rateValue = rateMetric.Value; rateSub = rateMetric.Sub;
+        rateValue = rateMetric.Value; rateSub = rateMetric.Sub; rateOutline = rateMetric.Outline;
         var remainingMetric = Metric("预计剩余");
-        remainingValue = remainingMetric.Value; remainingSub = remainingMetric.Sub;
+        remainingValue = remainingMetric.Value; remainingSub = remainingMetric.Sub; remainingOutline = remainingMetric.Outline;
         var todayCard = todayMetric.Card;
         var sessionCard = sessionMetric.Card;
         var rateCard = rateMetric.Card;
         var remainingCard = remainingMetric.Card;
         metrics.Children.Add(todayCard); metrics.Children.Add(sessionCard);
         metrics.Children.Add(rateCard); metrics.Children.Add(remainingCard);
-        Grid.SetRow(metrics, 2); right.Children.Add(metrics);
+        right.Children.Add(metrics);
+        right.SizeChanged += (_, e) => metrics.Columns = e.NewSize.Width >= 536 ? 4 : 2;
 
-        var chartFrame = new Border
-        {
-            Background = Brush("#2A2E32"), BorderBrush = Line, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4), Padding = new Thickness(6)
-        };
         chart = new UsageChart();
-        chartFrame.Child = chart;
-        Grid.SetRow(chartFrame, 3); right.Children.Add(chartFrame);
+        var chartFrame = Card(chart, new Thickness(UiTheme.S3));
+        chartFrame.Height = 210;
+        right.Children.Add(chartFrame);
 
-        var recent = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var recent = new StackPanel();
         recent.Children.Add(Text("最近放电", 12, Muted, FontWeights.SemiBold));
         sessionList = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
         recent.Children.Add(sessionList);
-        Grid.SetRow(recent, 4); right.Children.Add(recent);
+        var recentCard = Card(recent, new Thickness(UiTheme.S3));
+        recentCard.Margin = new Thickness(0, UiTheme.S3, 0, 0);
+        right.Children.Add(recentCard);
 
-        var bottom = new DockPanel { LastChildFill = false, VerticalAlignment = VerticalAlignment.Center };
+        var bottom = new StackPanel { Margin = new Thickness(0, UiTheme.S2, 0, 0) };
         footer = Text("仅统计连接且持续放电；充电、休眠、断开不计时，循环按累计放电量计（含间隔）。", 11, Muted);
         footer.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(footer, Dock.Left); bottom.Children.Add(footer);
+        bottom.Children.Add(footer);
         clear = new Button
         {
             Content = Text("清空该设备统计", 11, Muted),
             Background = Brushes.Transparent, BorderThickness = new Thickness(0),
             Padding = new Thickness(6, 4, 6, 4), Cursor = System.Windows.Input.Cursors.Hand,
-            Template = ButtonTemplate, ToolTip = "只删除当前设备的电量历史"
+            Template = ButtonTemplate, ToolTip = "只删除当前设备的电量历史", HorizontalAlignment = HorizontalAlignment.Right
         };
         clear.Click += (_, _) => ClearSelected();
-        DockPanel.SetDock(clear, Dock.Right); bottom.Children.Add(clear);
-        Grid.SetRow(bottom, 5); right.Children.Add(bottom);
+        bottom.Children.Add(clear);
+        right.Children.Add(bottom);
 
         Closing += (_, e) => { if (!controller.Exiting) { e.Cancel = true; Hide(); } };
         KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) Hide(); };
@@ -178,8 +172,12 @@ internal sealed class BatteryStatsWindow : Window
             row.Sub.Text = item.Offline ? "离线" : KindName(item.Kind);
             if (!item.Supported) row.Sub.Text += " · 暂未适配电量";
             else if (!item.Percent.HasValue && item.LastPercent.HasValue) row.Sub.Text += " · 上次电量";
-            row.Button.BorderBrush = item.Id == selectedId ? Green : Line;
-            row.Button.Background = item.Id == selectedId ? Brush("#2E3D34") : Brush("#30353A");
+            var active = item.Id == selectedId;
+            row.Button.BorderBrush = active ? Line : Brushes.Transparent;
+            row.Button.Background = active ? Surface : Brushes.Transparent;
+            row.Name.Foreground = active ? Ink : Muted;
+            row.Marker.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+            System.Windows.Automation.AutomationProperties.SetItemStatus(row.Button, active ? "已选中" : "");
         }
 
         StyleRange(range24, range == TimeSpan.FromHours(24));
@@ -211,6 +209,11 @@ internal sealed class BatteryStatsWindow : Window
         remainingValue.Text = summary.SampleCount == 0 ? "暂无数据" : BatteryUsage.Remaining(summary.EstimatedRemaining);
         remainingSub.Text = summary.EstimatedRemaining.HasValue ? "按连续放电速度" :
             selected?.Percent is null ? "等待当前电量" : "需要至少 1 小时放电样本";
+
+        StyleMetric(todayValue, todayOutline, summary.SampleCount == 0);
+        StyleMetric(sessionValue, sessionOutline, summary.CurrentSession is null);
+        StyleMetric(rateValue, rateOutline, summary.DrainPerHour is null);
+        StyleMetric(remainingValue, remainingOutline, summary.EstimatedRemaining is null);
 
         var nextChartKey = selectedId + "|" + range.Ticks + "|" + summary.SampleCount + "|" +
             (samples.LastOrDefault()?.Time.Ticks ?? 0);
@@ -251,22 +254,26 @@ internal sealed class BatteryStatsWindow : Window
         }
         foreach (var item in devices)
         {
-            var name = Text(item.Name, 12, Ink, FontWeights.SemiBold);
+            var name = Text(item.Name, UiTheme.Body, Muted, FontWeights.Medium);
             name.TextWrapping = TextWrapping.NoWrap;
-            name.TextTrimming = TextTrimming.CharacterEllipsis; name.MaxHeight = 20;
-            var sub = Text("", 11, Muted);
-            var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            name.TextTrimming = TextTrimming.CharacterEllipsis; name.ToolTip = item.Name;
+            var sub = Text("", UiTheme.Meta, Muted);
+            var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 4, 6, 4) };
             labels.Children.Add(name); labels.Children.Add(sub);
-            var percent = Text("", 14, Ink, FontWeights.SemiBold);
+            var percent = Numeric("", UiTheme.Body, Ink, FontWeights.SemiBold);
+            percent.Margin = new Thickness(0, 0, 9, 0);
+            percent.TextWrapping = TextWrapping.NoWrap;
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(labels);
             Grid.SetColumn(percent, 1); row.Children.Add(percent);
+            var marker = new Border { Background = Green, Width = 2, Height = 24, HorizontalAlignment = HorizontalAlignment.Left };
+            row.Children.Add(marker);
             var button = new Button
             {
                 Content = row, Height = 54, Margin = new Thickness(0, 0, 0, 6),
-                Padding = new Thickness(9, 4, 9, 4), Background = Brush("#30353A"),
+                Background = Brushes.Transparent,
                 BorderBrush = Line, BorderThickness = new Thickness(1), Cursor = System.Windows.Input.Cursors.Hand,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Template = ButtonTemplate,
                 ToolTip = item.Name
@@ -274,27 +281,43 @@ internal sealed class BatteryStatsWindow : Window
             var id = item.Id;
             button.Click += (_, _) => { selectedId = id; Update(); };
             deviceList.Children.Add(button);
-            deviceRows[id] = (button, percent, sub);
+            deviceRows[id] = (button, percent, sub, name, marker);
         }
     }
 
     void RenderSessions(BatteryUsageSummary summary)
     {
         sessionList.Children.Clear();
+        sessionList.Children.Add(SessionRow(true, "时间", "时长", "区间", "变化"));
         if (summary.Sessions.Count == 0)
         {
-            sessionList.Children.Add(Text("还没有完整的一次放电记录", 12, Muted));
+            var empty = Text("还没有完整的一次放电记录", UiTheme.Meta, Muted);
+            empty.Margin = new Thickness(0, UiTheme.S2, 0, 0);
+            sessionList.Children.Add(empty);
             return;
         }
         foreach (var session in summary.Sessions.Take(3))
         {
-            var line = Text(
-                $"{session.Start.ToLocalTime():M/d HH:mm} → {session.End.ToLocalTime():HH:mm}  ·  " +
-                $"{BatteryUsage.Duration(session.Duration)}  ·  {session.StartPercent}% → {session.EndPercent}%" +
-                (session.Ongoing ? "  · 进行中" : ""), 11, Muted);
-            line.Margin = new Thickness(0, 0, 0, 3);
-            sessionList.Children.Add(line);
+            var difference = session.EndPercent - session.StartPercent;
+            var time = $"{session.Start.ToLocalTime():M/d HH:mm}–{session.End.ToLocalTime():HH:mm}";
+            sessionList.Children.Add(SessionRow(false, time + (session.Ongoing ? "\n进行中" : ""),
+                BatteryUsage.Duration(session.Duration), $"{session.StartPercent}% → {session.EndPercent}%",
+                difference.ToString("+0;-0;0", CultureInfo.CurrentCulture) + "%"));
         }
+    }
+
+    static Border SessionRow(bool header, params string[] values)
+    {
+        var columns = new Grid();
+        double[] widths = [2.2, 1.3, 1.65, .75];
+        for (var i = 0; i < values.Length; i++)
+        {
+            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(widths[i], GridUnitType.Star) });
+            var cell = Numeric(values[i], header ? UiTheme.Micro : UiTheme.Meta, header ? Muted : Ink);
+            cell.TextAlignment = i == 0 ? TextAlignment.Left : TextAlignment.Right;
+            Grid.SetColumn(cell, i); columns.Children.Add(cell);
+        }
+        return new Border { Child = columns, MinHeight = 32, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) };
     }
 
     void ClearSelected()
@@ -312,8 +335,8 @@ internal sealed class BatteryStatsWindow : Window
     {
         var button = new Button
         {
-            Content = Text(label, 12, Ink), Padding = new Thickness(14, 7, 14, 7),
-            Margin = new Thickness(0, 0, 8, 0), Background = Brush("#30353A"),
+            Content = Text(label, 12, Muted), Padding = new Thickness(10, 0, 10, 0), Height = 26,
+            Background = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Center,
             BorderBrush = Line, BorderThickness = new Thickness(1), Template = ButtonTemplate,
             Cursor = System.Windows.Input.Cursors.Hand
         };
@@ -323,25 +346,36 @@ internal sealed class BatteryStatsWindow : Window
 
     static void StyleRange(Button button, bool selected)
     {
-        button.BorderBrush = selected ? Green : Line;
-        button.Background = selected ? Brush("#2E3D34") : Brush("#30353A");
+        button.BorderBrush = selected ? Line : Brushes.Transparent;
+        button.Background = selected ? Surface : Brushes.Transparent;
+        ((TextBlock)button.Content).Foreground = selected ? Ink : Muted;
+        System.Windows.Automation.AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
     }
 
-    static (Border Card, TextBlock Value, TextBlock Sub) Metric(string title)
+    static (Grid Card, TextBlock Value, TextBlock Sub, Rectangle Outline) Metric(string title)
     {
-        var value = Text("暂无数据", 18, Ink, FontWeights.SemiBold);
-        var sub = Text("等待记录", 11, Muted);
+        var value = Numeric("暂无数据", 20, Ink, FontWeight.FromOpenTypeWeight(650));
+        var sub = Text("等待记录", UiTheme.Micro, Muted);
         var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        panel.Children.Add(Text(title, 11, Muted));
+        panel.Children.Add(Text(title, UiTheme.Micro, Muted));
         panel.Children.Add(value);
         panel.Children.Add(sub);
-        var card = new Border
+        var outline = new Rectangle
         {
-            Background = Brush("#2A2E32"), BorderBrush = Line, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4), Padding = new Thickness(11, 7, 11, 7),
-            Margin = new Thickness(0, 0, 8, 0), Child = panel
+            RadiusX = UiTheme.CardRadius, RadiusY = UiTheme.CardRadius,
+            StrokeThickness = 1, IsHitTestVisible = false
         };
-        return (card, value, sub);
+        var card = Card(panel, new Thickness(16, 14, 16, 14));
+        card.BorderBrush = Brushes.Transparent;
+        var frame = new Grid { Margin = new Thickness(4, 0, 4, UiTheme.S2), MinHeight = 94, Children = { card, outline } };
+        return (frame, value, sub, outline);
+    }
+
+    static void StyleMetric(TextBlock value, Rectangle outline, bool missing)
+    {
+        value.Foreground = missing ? Muted : Ink;
+        outline.Stroke = missing ? UiTheme.LineStrong : Line;
+        outline.StrokeDashArray = missing ? new DoubleCollection([3, 3]) : null;
     }
 
     static string KindName(string kind) => kind switch
@@ -366,10 +400,28 @@ internal sealed class UsageChart : FrameworkElement
     IReadOnlyList<BatterySample> samples = [];
     DateTimeOffset start, end;
     TimeSpan range;
+    Point? pointer;
+
+    internal UsageChart() => System.Windows.Automation.AutomationProperties.SetName(this, "电量趋势图");
 
     internal void SetData(IReadOnlyList<BatterySample> data, DateTimeOffset from, DateTimeOffset to, TimeSpan span)
     {
-        samples = data; start = from; end = to; range = span;
+        samples = data.Where(s => s.Time >= from.AddHours(-2) && s.Time <= to).OrderBy(s => s.Time).ToArray();
+        start = from; end = to; range = span;
+        InvalidateVisual();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        pointer = e.GetPosition(this);
+        InvalidateVisual();
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        pointer = null;
         InvalidateVisual();
     }
 
@@ -378,62 +430,101 @@ internal sealed class UsageChart : FrameworkElement
         var width = ActualWidth;
         var height = ActualHeight;
         if (width < 140 || height < 90) return;
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
         var pixels = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        var typeface = new Typeface("Microsoft YaHei UI");
-        var plot = new Rect(44, 8, Math.Max(20, width - 56), Math.Max(20, height - 34));
-        var gridPen = new Pen(Line, 1) { DashStyle = new DashStyle([2, 5], 0) };
-        for (var percent = 0; percent <= 100; percent += 25)
+        var typeface = new Typeface(UiTheme.Font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        FormattedText Label(string text, Brush? color = null, double fontSize = UiTheme.Micro) => new(
+            text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, fontSize, color ?? Muted, pixels);
+        var plot = new Rect(35, 8, width - 64, height - 30);
+        double Y(int percent) => plot.Bottom - plot.Height * percent / 100;
+        var gridPen = new Pen(Line, 1);
+        var hasData = samples.Count >= 2;
+        for (var percent = 0; percent <= 100; percent += hasData ? 25 : 100)
         {
-            var y = plot.Bottom - plot.Height * percent / 100;
+            var y = Y(percent);
             dc.DrawLine(gridPen, new Point(plot.Left, y), new Point(plot.Right, y));
-            var label = new FormattedText(percent + "%", CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, typeface, 10, Muted, pixels);
-            dc.DrawText(label, new Point(plot.Left - label.Width - 6, y - label.Height / 2));
+            var label = Label(percent + "%");
+            dc.DrawText(label, new Point(plot.Left - label.Width - 5, y - label.Height / 2));
+        }
+        if (!hasData)
+        {
+            var hint = Label("记录中…", fontSize: UiTheme.Meta);
+            dc.DrawText(hint, new Point(plot.Left + (plot.Width - hint.Width) / 2,
+                plot.Top + (plot.Height - hint.Height) / 2));
+            return;
         }
         var format = range <= TimeSpan.FromHours(26) ? "HH:mm" : "M/d";
         for (var i = 0; i <= 2; i++)
         {
             var time = start + TimeSpan.FromTicks((end - start).Ticks * i / 2);
-            var label = new FormattedText(
-                TimeZoneInfo.ConvertTime(time, TimeZoneInfo.Local).ToString(format, CultureInfo.CurrentCulture),
-                CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, 10, Muted, pixels);
+            var label = Label(time.ToLocalTime().ToString(format, CultureInfo.CurrentCulture));
             var x = plot.Left + plot.Width * i / 2 - (i == 0 ? 0 : i == 2 ? label.Width : label.Width / 2);
-            dc.DrawText(label, new Point(x, plot.Bottom + 8));
-        }
-
-        var points = samples.Where(s => s.Time >= start.AddHours(-2) && s.Time <= end).OrderBy(s => s.Time).ToList();
-        if (points.Count < 2)
-        {
-            var hint = new FormattedText("样本不足，继续使用一段时间后会生成曲线", CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, typeface, 12, Muted, pixels);
-            dc.DrawText(hint, new Point(plot.Left + (plot.Width - hint.Width) / 2,
-                plot.Top + (plot.Height - hint.Height) / 2));
-            return;
+            dc.DrawText(label, new Point(x, plot.Bottom + 5));
         }
 
         Point Map(BatterySample sample)
         {
             var total = (end - start).TotalSeconds;
             var x = total <= 0 ? plot.Left : plot.Left + (sample.Time - start).TotalSeconds / total * plot.Width;
-            var y = plot.Bottom - plot.Height * Math.Clamp(sample.Percent, 0, 100) / 100d;
-            return new Point(Math.Clamp(x, plot.Left - 2, plot.Right + 2), y);
+            return new Point(Math.Clamp(x, plot.Left - 2, plot.Right + 2), Y(Math.Clamp(sample.Percent, 0, 100)));
         }
 
         dc.PushClip(new RectangleGeometry(plot));
-        for (var i = 1; i < points.Count; i++)
+        var area = new StreamGeometry();
+        using (var geometry = area.Open())
         {
-            var a = points[i - 1];
-            var b = points[i];
-            if (b.Time - a.Time > BatteryUsage.GapLimit) continue;
-            var charging = a.Charging == true || b.Charging == true;
-            var pen = new Pen(charging ? Amber : Green, charging ? 1.6 : 1.9)
+            var first = 0;
+            while (first < samples.Count - 1)
             {
-                StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round
-            };
-            dc.DrawLine(pen, Map(a), Map(b));
+                var last = first;
+                while (last + 1 < samples.Count && samples[last + 1].Time - samples[last].Time <= BatteryUsage.GapLimit)
+                    last++;
+                if (last > first)
+                {
+                    geometry.BeginFigure(new Point(Map(samples[first]).X, plot.Bottom), true, true);
+                    for (var i = first; i <= last; i++) geometry.LineTo(Map(samples[i]), true, false);
+                    geometry.LineTo(new Point(Map(samples[last]).X, plot.Bottom), true, false);
+                }
+                first = last + 1;
+            }
         }
-        var last = Map(points[^1]);
-        dc.DrawEllipse(Green, null, last, 3.2, 3.2);
+        dc.DrawGeometry(UiTheme.Area, null, area);
+        var threshold = new Pen(UiTheme.WarnBorder, 1) { DashStyle = DashStyles.Dash };
+        dc.DrawLine(threshold, new Point(plot.Left, Y(15)), new Point(plot.Right, Y(15)));
+        var dischargePen = new Pen(Green, 2);
+        var chargePen = new Pen(Amber, 2);
+        for (var i = 1; i < samples.Count; i++)
+        {
+            var a = samples[i - 1]; var b = samples[i];
+            if (b.Time - a.Time > BatteryUsage.GapLimit) continue;
+            dc.DrawLine(a.Charging == true || b.Charging == true ? chargePen : dischargePen, Map(a), Map(b));
+        }
+        var latest = samples[^1];
+        dc.DrawEllipse(latest.Charging == true ? Amber : Green, null, Map(latest), 3, 3);
+        BatterySample? hovered = null;
+        if (pointer is { } mouse && plot.Contains(mouse))
+        {
+            hovered = samples.Where(s => s.Time >= start).MinBy(s => Math.Abs(Map(s).X - mouse.X));
+            if (hovered is not null)
+            {
+                var point = Map(hovered);
+                var crosshair = new Pen(UiTheme.LineStrong, 1) { DashStyle = DashStyles.Dash };
+                dc.DrawLine(crosshair, new Point(point.X, plot.Top), new Point(point.X, plot.Bottom));
+                dc.DrawLine(crosshair, new Point(plot.Left, point.Y), new Point(plot.Right, point.Y));
+                dc.DrawEllipse(hovered.Charging == true ? Amber : Green, null, point, 3, 3);
+            }
+        }
         dc.Pop();
+        var thresholdLabel = Label("15%", UiTheme.WarnText);
+        dc.DrawText(thresholdLabel, new Point(plot.Right + 4, Y(15) - thresholdLabel.Height / 2));
+        if (hovered is null) return;
+        var tooltip = Label($"{hovered.Time.ToLocalTime():M/d HH:mm}  ·  {hovered.Percent}%" +
+            (hovered.Charging == true ? " · 充电中" : ""), Ink, UiTheme.Meta);
+        var anchor = Map(hovered);
+        var size = new Size(tooltip.Width + 16, tooltip.Height + 10);
+        var box = new Rect(Math.Clamp(anchor.X + 10, 0, Math.Max(0, width - size.Width)),
+            Math.Max(0, anchor.Y - size.Height - 8), size.Width, size.Height);
+        dc.DrawRoundedRectangle(Surface, new Pen(Line, 1), box, UiTheme.ControlRadius, UiTheme.ControlRadius);
+        dc.DrawText(tooltip, new Point(box.X + 8, box.Y + 5));
     }
 }

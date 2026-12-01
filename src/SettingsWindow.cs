@@ -37,50 +37,67 @@ internal sealed class SettingsWindow : Window
     {
         this.controller = controller;
         Title = Program.AppName + " · 外设设置";
-        Width = 760; Height = 760; MinWidth = 700; MinHeight = 620;
+        Width = 720; Height = 760; MinWidth = 640; MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.CanResizeWithGrip;
         Icon = new System.Windows.Media.Imaging.BitmapImage(
             new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "peridock.png")));
         var frame = WindowFrame(this);
         var grid = new Grid(); frame.Child = grid;
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(64) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(58) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
 
         var header = new Grid { Margin = new Thickness(20, 0, 10, 0) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(Brand());
-        header.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed) DragMove(); };
         var close = Command("x", "关闭", Hide, true);
+        EnableTitleBar(this, close);
         Grid.SetColumn(close, 1); header.Children.Add(close);
         grid.Children.Add(new Border { Child = header, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) });
 
-        var content = new StackPanel { Margin = new Thickness(24, 10, 24, 16) };
+        var content = new StackPanel { Margin = new Thickness(UiTheme.S5, UiTheme.S4, UiTheme.S5, UiTheme.S1) };
         var scroll = new ScrollViewer
         {
-            Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = content, Background = UiTheme.List, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         Grid.SetRow(scroll, 1); grid.Children.Add(scroll);
 
-        content.Children.Add(SectionTitle("低电量提醒"));
+        var appearance = new StackPanel { Children = { SectionTitle("外观") } };
+        var themes = new List<(string Mode, Button Button)>();
+        foreach (var (mode, label) in new[] { ("system", "跟随系统"), ("light", "浅色"), ("dark", "深色") })
+        {
+            var choice = Choice(label, () =>
+            {
+                var saved = UiTheme.SetMode(mode);
+                foreach (var item in themes) StyleChoice(item.Button, item.Mode == UiTheme.Mode);
+                footer!.Text = saved ? "主题已保存。" : "已切换主题，无法保存此选择。";
+            });
+            StyleChoice(choice, mode == UiTheme.Mode);
+            themes.Add((mode, choice));
+        }
+        appearance.Children.Add(LabeledRow("主题", Choices(themes.Select(item => item.Button))));
+        content.Children.Add(SectionCard(appearance));
+
+        var alerts = new StackPanel { Children = { SectionTitle("低电量提醒") } };
         lowAlert = new CheckBox { Content = "启用低电量提醒", IsChecked = controller.Settings.LowBatteryAlert,
             Foreground = Ink, VerticalAlignment = VerticalAlignment.Center };
         lowAlert.Checked += (_, _) => SaveLowAlert();
         lowAlert.Unchecked += (_, _) => SaveLowAlert();
-        content.Children.Add(Inline(lowAlert));
-        content.Children.Add(lowDevices = new StackPanel());
-        content.Children.Add(Inline(Command("battery-full", "查看电池使用统计", controller.ShowBatteryUsage)));
+        alerts.Children.Add(LabeledRow("提醒开关", lowAlert));
+        alerts.Children.Add(lowDevices = new StackPanel());
+        alerts.Children.Add(LabeledRow("使用记录", Command("battery-full", "查看电池使用统计", controller.ShowBatteryUsage)));
+        content.Children.Add(SectionCard(alerts));
 
-        content.Children.Add(SectionTitle("耳机与麦克风"));
+        var audio = new StackPanel { Children = { SectionTitle("耳机与麦克风") } };
         outputDevice = DeviceCombo();
         outputVolume = VolumeSlider();
         outputMute = new CheckBox { Content = "静音", Foreground = Ink, VerticalAlignment = VerticalAlignment.Center };
         outputPercent = PercentLabel();
-        content.Children.Add(LabeledRow("输出设备", outputDevice));
-        content.Children.Add(Inline(Text("音量", 13, Muted), outputVolume, outputMute, outputPercent));
+        audio.Children.Add(LabeledRow("输出设备", outputDevice));
+        audio.Children.Add(LabeledRow("输出音量", SliderField(outputVolume, outputPercent, "输出音量", outputMute)));
         outputDevice.SelectionChanged += (_, _) => { if (!loading) { LoadVolume(AudioFlow.Render); SetDefault(AudioFlow.Render); } };
         outputVolume.ValueChanged += (_, _) => { UpdatePercent(AudioFlow.Render); if (!loading) SetVolume(AudioFlow.Render); };
         outputMute.Checked += (_, _) => { if (!loading) SetMute(AudioFlow.Render); };
@@ -90,34 +107,39 @@ internal sealed class SettingsWindow : Window
         micVolume = VolumeSlider();
         micMute = new CheckBox { Content = "静音", Foreground = Ink, VerticalAlignment = VerticalAlignment.Center };
         micPercent = PercentLabel();
-        content.Children.Add(LabeledRow("麦克风音源", inputDevice));
-        content.Children.Add(Inline(Text("音量", 13, Muted), micVolume, micMute, micPercent));
+        audio.Children.Add(LabeledRow("麦克风音源", inputDevice));
+        audio.Children.Add(LabeledRow("麦克风音量", SliderField(micVolume, micPercent, "麦克风音量", micMute)));
         inputDevice.SelectionChanged += (_, _) => { if (!loading) { LoadVolume(AudioFlow.Capture); SetInputDefault(); } };
         micVolume.ValueChanged += (_, _) => { UpdatePercent(AudioFlow.Capture); if (!loading) SetVolume(AudioFlow.Capture); };
         micMute.Checked += (_, _) => { if (!loading) SetMute(AudioFlow.Capture); };
         micMute.Unchecked += (_, _) => { if (!loading) SetMute(AudioFlow.Capture); };
-        content.Children.Add(Text("选择麦克风后，系统默认输入设备会同步切换。", 12, Muted));
+        audio.Children.Add(LabeledRow("", Text("选择麦克风后，系统默认输入设备会同步切换。", UiTheme.Meta, Muted)));
+        content.Children.Add(SectionCard(audio));
 
         ancSection = new StackPanel();
         ancSection.Children.Add(SectionTitle("旋风黑鲨 V3 Pro · 降噪"));
         ancEnabled = new CheckBox { Content = "主动降噪", Foreground = Ink, VerticalAlignment = VerticalAlignment.Center };
         ancEnabled.Click += (_, _) => _ = ChangeAnc(ancEnabled.IsChecked == true ? lastAncMode : 0, CurrentAncLevel());
         ancStatus = Text("正在读取耳机状态…", 12, Muted);
-        ancSection.Children.Add(Inline(ancEnabled, ancStatus));
+        var ancToggle = new DockPanel();
+        ancToggle.Children.Add(ancEnabled);
+        ancStatus.Margin = new Thickness(UiTheme.S2, 0, 0, 0);
+        ancToggle.Children.Add(ancStatus);
+        ancSection.Children.Add(LabeledRow("开关", ancToggle));
         ancMode = Choice("主动降噪", () => _ = ChangeAnc(1, CurrentAncLevel()));
         ambientMode = Choice("环境感知", () => _ = ChangeAnc(80, CurrentAncLevel()));
-        ancSection.Children.Add(Inline(ancMode, ambientMode));
-        var levels = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        ancSection.Children.Add(LabeledRow("模式", Choices([ancMode, ambientMode])));
         for (var level = 1; level <= 4; level++)
         {
             var value = level;
             var button = Choice(value.ToString(), () => _ = ChangeAnc(CurrentAncMode(), value));
-            button.Width = 82; button.Margin = new Thickness(0, 0, 8, 0);
-            ancLevels.Add(button); levels.Children.Add(button);
+            ancLevels.Add(button);
         }
-        ancSection.Children.Add(levels);
-        ancSection.Children.Add(Text("设置直接写入耳机并回读确认；关闭应用后仍保留在耳机上。", 12, Muted));
-        content.Children.Add(ancSection);
+        ancSection.Children.Add(LabeledRow("强度", Choices(ancLevels)));
+        ancSection.Children.Add(LabeledRow("", Text("设置直接写入耳机并回读确认，关闭应用后仍保留在耳机上。", UiTheme.Meta, Muted)));
+        var ancCard = SectionCard(ancSection);
+        ancCard.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility)) { Source = ancSection });
+        content.Children.Add(ancCard);
 
         dpiSection = new StackPanel();
         dpiTitle = SectionTitle("鼠标 · DPI");
@@ -125,22 +147,25 @@ internal sealed class SettingsWindow : Window
         dpiReadback = Text("当前未知", 13, Muted);
         dpiValue = new TextBox
         {
-            Width = 100, Height = 34, Padding = new Thickness(8, 5, 8, 5),
-            Background = Brush("#30353A"), Foreground = Ink, BorderBrush = Line,
-            FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center
+            Height = 30, Padding = new Thickness(8, 0, 8, 0),
+            FontSize = UiTheme.Body, VerticalContentAlignment = VerticalAlignment.Center
         };
         dpiApply = Command("check", "应用", ApplyDpi, true);
-        dpiSection.Children.Add(Inline(dpiReadback));
+        dpiSection.Children.Add(LabeledRow("读取状态", dpiReadback));
         dpiControls = new StackPanel();
-        dpiControls.Children.Add(Inline(Text("DPI", 13, Muted), dpiValue, dpiApply,
-            Preset(400), Preset(800), Preset(1600), Preset(3200)));
+        var dpiInput = new DockPanel();
+        DockPanel.SetDock(dpiApply, Dock.Right); dpiInput.Children.Add(dpiApply);
+        dpiInput.Children.Add(dpiValue);
+        System.Windows.Automation.AutomationProperties.SetName(dpiValue, "DPI");
+        dpiControls.Children.Add(LabeledRow("DPI", dpiInput));
+        dpiControls.Children.Add(LabeledRow("常用值", Choices([Preset(400), Preset(800), Preset(1600), Preset(3200)])));
         dpiSection.Children.Add(dpiControls);
-        content.Children.Add(dpiSection);
+        content.Children.Add(SectionCard(dpiSection));
 
         footer = Text("", 12, Muted);
         var bottom = new Border
         {
-            Child = new Grid { Children = { footer } }, BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = new Grid { Children = { footer } }, Background = UiTheme.Bar, BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(24, 0, 24, 0)
         };
         Grid.SetRow(bottom, 2); grid.Children.Add(bottom);
@@ -159,7 +184,7 @@ internal sealed class SettingsWindow : Window
         {
             var threshold = controller.Settings.ThresholdFor(state.Id, state.Kind);
             lowThresholds[state.Id].Value = threshold;
-            lowValues[state.Id].Text = threshold.ToString();
+            lowValues[state.Id].Text = $"{threshold}%";
         }
         loading = false;
 
@@ -212,9 +237,7 @@ internal sealed class SettingsWindow : Window
         StyleChoice(ancMode, anc.Status == 1);
         StyleChoice(ambientMode, anc.Status == 80);
         for (var i = 0; i < ancLevels.Count; i++) StyleChoice(ancLevels[i], anc.Level == i + 1);
-        ancEnabled.Foreground = anc.Status != 0 ? Green : Ink;
-        ancMode.Foreground = anc.Status == 1 ? Ink : Muted;
-        ambientMode.Foreground = anc.Status == 80 ? Ink : Muted;
+        ancEnabled.Foreground = anc.Status != 0 ? UiTheme.OkLabel : Ink;
     }
 
     async Task ChangeAnc(int status, int level)
@@ -352,8 +375,8 @@ internal sealed class SettingsWindow : Window
 
     static TextBlock PercentLabel()
     {
-        var label = Text("0%", 13, Muted);
-        label.MinWidth = 46; label.TextAlignment = TextAlignment.Right;
+        var label = Numeric("0%", UiTheme.Body, Muted);
+        label.Width = 38; label.TextAlignment = TextAlignment.Right;
         return label;
     }
 
@@ -414,19 +437,18 @@ internal sealed class SettingsWindow : Window
             var slider = new Slider
             {
                 Minimum = 5, Maximum = 80, TickFrequency = 5, IsSnapToTickEnabled = true,
-                Width = 230, VerticalAlignment = VerticalAlignment.Center, Foreground = Green
+                VerticalAlignment = VerticalAlignment.Center
             };
-            var value = Text("", 13, Ink, FontWeights.SemiBold);
+            var value = PercentLabel();
             lowThresholds[device.Id] = slider;
             lowValues[device.Id] = value;
             slider.ValueChanged += (_, _) =>
             {
                 if (loading) return;
-                value.Text = ((int)slider.Value).ToString();
+                value.Text = $"{(int)slider.Value}%";
                 SaveThreshold(device.Id, (int)slider.Value);
             };
-            lowDevices.Children.Add(Inline(Text(device.ShortName, 13, Muted), Text("低于", 13, Muted),
-                slider, value, Text("% 时提醒", 13, Muted)));
+            lowDevices.Children.Add(LabeledRow(device.ShortName, SliderField(slider, value, device.Name + " 低电量提醒阈值")));
         }
         if (controller.States.Count == 0)
             lowDevices.Children.Add(Text("未发现已适配外设", 13, Muted));
@@ -440,27 +462,65 @@ internal sealed class SettingsWindow : Window
 
     static TextBlock SectionTitle(string text)
     {
-        var title = Text(text, 16, Ink, FontWeights.SemiBold);
-        title.Margin = new Thickness(0, 22, 0, 10);
+        var title = Text(text, 12, Muted, FontWeights.SemiBold);
+        title.Margin = new Thickness(0, 0, 0, 14);
         return title;
     }
 
-    static StackPanel Inline(params UIElement[] items)
+    static Border SectionCard(StackPanel section)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        foreach (var item in items) { if (item is FrameworkElement fe) fe.Margin = new Thickness(0, 0, 10, 0); row.Children.Add(item); }
+        var card = Card(section, new Thickness(20, 18, 20, 18));
+        card.Margin = new Thickness(0, 0, 0, UiTheme.S3);
+        return card;
+    }
+
+    static Grid LabeledRow(string label, FrameworkElement control)
+    {
+        var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+        var text = Text(label, UiTheme.Body, Muted);
+        text.Margin = new Thickness(0, 0, UiTheme.S3, 0);
+        row.Children.Add(text);
+        Grid.SetColumn(control, 1); row.Children.Add(control);
+        if (control is ComboBox) System.Windows.Automation.AutomationProperties.SetLabeledBy(control, text);
         return row;
     }
 
-    static StackPanel LabeledRow(string label, ComboBox combo)
-        => Inline(Text(label, 13, Muted), combo);
+    static DockPanel SliderField(Slider slider, TextBlock value, string label, CheckBox? mute = null)
+    {
+        var field = new DockPanel();
+        DockPanel.SetDock(value, Dock.Right); field.Children.Add(value);
+        if (mute is not null)
+        {
+            DockPanel.SetDock(mute, Dock.Right);
+            mute.Margin = new Thickness(UiTheme.S3, 0, 0, 0);
+            field.Children.Add(mute);
+            System.Windows.Automation.AutomationProperties.SetName(mute, label + "静音");
+        }
+        System.Windows.Automation.AutomationProperties.SetName(slider, label);
+        field.Children.Add(slider);
+        return field;
+    }
+
+    static System.Windows.Controls.Primitives.UniformGrid Choices(IEnumerable<Button> buttons)
+    {
+        var group = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1 };
+        var choices = buttons.ToArray();
+        for (var i = 0; i < choices.Length; i++)
+        {
+            choices[i].Margin = new Thickness(i == 0 ? 0 : 2, 0, i == choices.Length - 1 ? 0 : 2, 0);
+            group.Children.Add(choices[i]);
+        }
+        return group;
+    }
 
     static ComboBox DeviceCombo()
     {
         var combo = new ComboBox
         {
-            Width = 330, Height = 34, Padding = new Thickness(6, 3, 6, 3),
-            Background = Brush("#30353A"), Foreground = Ink, BorderBrush = Line,
+            Height = 30, Padding = new Thickness(8, 0, 8, 0),
+            Background = Surface, Foreground = Ink, BorderBrush = UiTheme.ControlLine,
             ItemTemplate = ComboItemTemplate, VerticalContentAlignment = VerticalAlignment.Center,
             Template = ComboTemplate, ItemContainerStyle = ComboItemStyle
         };
@@ -470,7 +530,7 @@ internal sealed class SettingsWindow : Window
     static readonly DataTemplate ComboItemTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse("""
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-          <TextBlock Text="{Binding DisplayName}" Foreground="#F2F3F5" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"/>
         </DataTemplate>
         """);
 
@@ -482,8 +542,8 @@ internal sealed class SettingsWindow : Window
                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
               <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
-                  <Border Background="#30353A" BorderBrush="#3B4046" BorderThickness="1" CornerRadius="4">
-                    <Path Data="M 0 0 L 5 5 L 10 0" Stroke="#A5ABB3" StrokeThickness="1.5"
+                  <Border Background="{DynamicResource UiSurface}" BorderBrush="{DynamicResource UiControlLine}" BorderThickness="1" CornerRadius="8">
+                    <Path Data="M 0 0 L 5 5 L 10 0" Stroke="{DynamicResource UiActionIcon}" StrokeThickness="1.5"
                           HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
                   </Border>
                 </ControlTemplate>
@@ -494,7 +554,7 @@ internal sealed class SettingsWindow : Window
                               Margin="10,0,30,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
             <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
                    AllowsTransparency="True" Focusable="False">
-              <Border Background="#2A2E32" BorderBrush="#50565E" BorderThickness="1" CornerRadius="4"
+              <Border Background="{DynamicResource UiSurface}" BorderBrush="{DynamicResource UiControlLine}" BorderThickness="1" CornerRadius="8"
                       MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
                 <ScrollViewer MaxHeight="220">
                   <ItemsPresenter/>
@@ -508,8 +568,8 @@ internal sealed class SettingsWindow : Window
     static readonly Style ComboItemStyle = (Style)System.Windows.Markup.XamlReader.Parse("""
         <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ComboBoxItem">
-          <Setter Property="Background" Value="#2A2E32"/>
-          <Setter Property="Foreground" Value="#F2F3F5"/>
+          <Setter Property="Background" Value="{DynamicResource UiSurface}"/>
+          <Setter Property="Foreground" Value="{DynamicResource UiText}"/>
           <Setter Property="Padding" Value="10,8"/>
           <Setter Property="Template">
             <Setter.Value>
@@ -519,11 +579,11 @@ internal sealed class SettingsWindow : Window
                 </Border>
                 <ControlTemplate.Triggers>
                   <Trigger Property="IsHighlighted" Value="True">
-                    <Setter TargetName="row" Property="Background" Value="#3B4046"/>
+                    <Setter TargetName="row" Property="Background" Value="{DynamicResource UiSurface2}"/>
                   </Trigger>
                   <Trigger Property="IsSelected" Value="True">
-                    <Setter TargetName="row" Property="Background" Value="#2E3D34"/>
-                    <Setter Property="Foreground" Value="#2DB578"/>
+                    <Setter TargetName="row" Property="Background" Value="{DynamicResource UiOkTint}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource UiOkLabel}"/>
                   </Trigger>
                 </ControlTemplate.Triggers>
               </ControlTemplate>
@@ -534,17 +594,17 @@ internal sealed class SettingsWindow : Window
 
     static Slider VolumeSlider() => new()
     {
-        Minimum = 0, Maximum = 100, Width = 210, VerticalAlignment = VerticalAlignment.Center,
-        Foreground = Green, IsMoveToPointEnabled = true
+        Minimum = 0, Maximum = 100, VerticalAlignment = VerticalAlignment.Center,
+        IsMoveToPointEnabled = true
     };
 
     static Button Choice(string label, Action action)
     {
-        var text = Text(label, 13, Ink);
+        var text = Text(label, UiTheme.Body, Muted);
         var button = new Button
         {
-            Content = text, Padding = new Thickness(16, 7, 16, 7), Margin = new Thickness(0, 0, 8, 0),
-            Background = Brush("#30353A"), BorderBrush = Line, BorderThickness = new Thickness(1),
+            Content = text, Height = 30, Padding = new Thickness(4, 0, 4, 0),
+            Background = Brushes.Transparent, BorderBrush = Line, BorderThickness = new Thickness(1),
             Template = ButtonTemplate, Cursor = System.Windows.Input.Cursors.Hand,
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
@@ -554,7 +614,9 @@ internal sealed class SettingsWindow : Window
 
     static void StyleChoice(Button button, bool selected)
     {
-        button.BorderBrush = selected ? Green : Line;
-        button.Background = selected ? Brush("#2E3D34") : Brush("#30353A");
+        button.BorderBrush = selected ? UiTheme.OkBorder : Line;
+        button.Background = selected ? UiTheme.OkTint : Brushes.Transparent;
+        ((TextBlock)button.Content).Foreground = selected ? UiTheme.OkLabel : Muted;
+        System.Windows.Automation.AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
     }
 }

@@ -11,7 +11,7 @@ namespace PeriDock;
 internal static class Program
 {
     internal const string AppName = "Peripheral Battery";
-    internal const string Version = "0.3.2";
+    internal const string Version = "0.3.3";
     [STAThread]
     static int Main(string[] args)
     {
@@ -146,6 +146,7 @@ internal static class Program
             };
             app.Startup += (_, _) =>
             {
+                UiTheme.Initialize(root);
                 var controller = new Controller(root, log);
                 controller.Start(args.Contains("--details"), args.Contains("--popover"));
             };
